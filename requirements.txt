@@ -1,0 +1,5 @@
+pyrogram==2.0.106
+tgcrypto==1.2.5
+py-tgcalls==0.9.7
+yt-dlp==2024.12.23
+aiohttp==3.10.11
