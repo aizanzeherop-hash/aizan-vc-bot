@@ -1,18 +1,35 @@
-import math
+import os
+import re
 import time
-import numpy as np
 import asyncio
+import numpy as np
 from pyrogram import Client, filters
 from pyrogram.raw import functions as raw_functions, types as raw_types
 from pytgcalls import PyTgCalls, filters as call_filters, idle
 from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream, RecordStream, StreamFrames
 from pytgcalls.types.raw import AudioParameters
 
+# ----------- Config & Credentials -----------
+API_ID = int(os.getenv("API_ID", "37772312"))
+API_HASH = os.getenv("API_HASH", "a9cadbb2b94991ba6ec48c49ba38cc81")
+SESSION_STRING = os.getenv(
+    "SESSION_STRING",
+    "BQJAXBgAqfg-C1SWX_2M57w216o8ERSrUsGjjk1X73m0-Fj-3NOu1rlhTpNZxkeOylTw2UgTX8tl95zap7_5T3dCog7gAej0srx8xBOwR7BfwAPD5KaoGjwMTKWjrdJZbhrdM85rOjhBQ0dhYxjkjYxc4igEaELXFPhFZ_UnyUsiNmtPFmdo5aFoEAQTw8_QCcAXNCrolEYTmJa6HQQ6EGs0Yul5h7D5WthsrXKyhQ7NdH_AfuFNrViTZNgwgswrap75yV3OGB7bF2OjPizv99m6_G6riPIxsWLYusA3tG9Ug2_4kJtzeIDY83rIEq0ztSG27w12FQWhSqw7c93WeTAefjT5PQAAAAHLmz9tAA",
+).strip()
+
+OWNER_ID = int(os.getenv("OWNER_ID", "8250164886"))
+MAIN_CHAT_ID = int(os.getenv("MAIN_CHAT_ID", "-1003779447181"))
+
+if not SESSION_STRING:
+    raise RuntimeError("SESSION_STRING missing in environment variables!")
+
 # ----------- Pyrogram Setup -----------
 app = Client(
     "py-tgcalls",
-    api_id=37772312,  # <-- Your API ID
-    api_hash="a9cadbb2b94991ba6ec48c49ba38cc81",  # <-- Your API HASH
+    api_id=API_ID,
+    api_hash=API_HASH,
+    session_string=SESSION_STRING,
+    no_updates=False,
 )
 call_py = PyTgCalls(app)
 
@@ -22,9 +39,7 @@ AUDIO_PARAMETERS = AudioParameters(
     channels=2,
 )
 
-# ----------- Config -----------
-OWNER_ID = 8250164886   # <-- Replace with your Telegram User ID
-MAIN_CHAT_ID = ----1003779447181   # <-- Replace with your main control chat ID
+# ----------- Runtime State -----------
 sudo_users = set()
 VOLUME_MULTIPLIER = 200  # Default volume multiplier (UNSAFE, high loudness)
 
@@ -32,10 +47,10 @@ attacker_chat_ids = []
 muted_chat_ids = set()
 force_muted = set()
 
-# ----------- State / Cache -----------
 active_calls_cache = {}
 active_calls_cooldown = {}
 last_mute_state = {}
+
 
 # ----------- Helper: Parse FLOOD_WAIT seconds -----------
 def _extract_flood_seconds(exc: Exception) -> int:
@@ -46,7 +61,6 @@ def _extract_flood_seconds(exc: Exception) -> int:
             num = "".join(ch for ch in parts if ch.isdigit() or ch.isspace())
             num = num.strip().split()[0]
             return int(num)
-        import re
         m = re.search(r"FLOOD_WAIT_?(\d+)", text)
         if m:
             return int(m.group(1))
@@ -126,7 +140,7 @@ async def _set_participant_mute_ui(chat_id: int, muted: bool):
 @call_py.on_update(call_filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))
 async def audio_data(_: PyTgCalls, update: StreamFrames):
     forward_chat_ids = [x for x in attacker_chat_ids if x != update.chat_id and x not in muted_chat_ids]
-    if not forward_chat_ids:
+    if not forward_chat_ids or not update.frames:
         return
 
     mixed_output = np.zeros(len(update.frames[0].frame) // 2, dtype=np.int32)
@@ -217,21 +231,23 @@ async def participant_update_handler(client, update):
 
 # ----------- Helpers -----------
 def is_allowed(user_id):
-    return int(user_id) == OWNER_ID or int(user_id) in sudo_users
+    return user_id is not None and (int(user_id) == OWNER_ID or int(user_id) in sudo_users)
 
 def is_owner(user_id):
-    return int(user_id) == OWNER_ID
+    return user_id is not None and int(user_id) == OWNER_ID
 
 def in_main_chat(message):
-    return message.chat.id == MAIN_CHAT_ID
+    return message.chat and message.chat.id == MAIN_CHAT_ID
 
 
 # ----------- Commands -----------
 
 @app.on_message(filters.command("setchat", "."))
 async def setchat_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
     if len(message.command) < 2:
         return await message.reply("Usage: `.setchat <chat_id>`")
@@ -266,8 +282,10 @@ async def setchat_cmd(client, message):
 
 @app.on_message(filters.command("delchat", "."))
 async def delchat_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
     if len(message.command) < 2:
         return await message.reply("Usage: `.delchat <chat_id>`")
@@ -288,18 +306,22 @@ async def delchat_cmd(client, message):
 
 @app.on_message(filters.command("showchats", "."))
 async def showchats_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
     if not attacker_chat_ids:
         return await message.reply("⚠️ No attacker chats set.")
-    await message.reply("?? Attacker Chats:\n" + "\n".join(str(cid) for cid in attacker_chat_ids))
+    await message.reply("📋 Attacker Chats:\n" + "\n".join(str(cid) for cid in attacker_chat_ids))
 
 
 @app.on_message(filters.command("sudo", "."))
 async def add_sudo_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_owner(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
 
     if len(message.command) < 2:
         return await message.reply("Usage: `.sudo <user_id>`")
@@ -314,18 +336,22 @@ async def add_sudo_cmd(client, message):
 
 @app.on_message(filters.command("sudolist", "."))
 async def sudolist_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_owner(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
 
     if not sudo_users:
         return await message.reply("No sudo users.")
-    await message.reply("?? Sudo Users:\n" + "\n".join(str(uid) for uid in sudo_users))
+    await message.reply("🛡️ Sudo Users:\n" + "\n".join(str(uid) for uid in sudo_users))
 
 
 @app.on_message(filters.command("deletesudo", "."))
 async def delete_sudo_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_owner(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
 
     if len(message.command) < 2:
         return await message.reply("Usage: `.deletesudo <user_id>`")
@@ -343,10 +369,12 @@ async def delete_sudo_cmd(client, message):
 
 @app.on_message(filters.command("end", "."))
 async def end_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
-    await message.reply("?? Ending all attacker VCs...")
+    await message.reply("🛑 Ending all attacker VCs...")
 
     for chat_id in attacker_chat_ids:
         if chat_id == MAIN_CHAT_ID:
@@ -367,8 +395,10 @@ async def end_cmd(client, message):
 @app.on_message(filters.command("vol", "."))
 async def set_volume_cmd(client, message):
     global VOLUME_MULTIPLIER
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
     if len(message.command) < 2:
         return await message.reply("Usage: `.vol <number>`")
@@ -385,10 +415,12 @@ async def set_volume_cmd(client, message):
 
 @app.on_message(filters.command("mute", "."))
 async def mute_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
-    targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.isdigit()]
+    targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.lstrip("-").isdigit()]
     for cid in targets:
         if cid in attacker_chat_ids:
             muted_chat_ids.add(cid)
@@ -399,15 +431,17 @@ async def mute_cmd(client, message):
                 print(f"⚠️ Failed to mute {cid}: {e}")
             await _set_participant_mute_ui(cid, muted=True)
             last_mute_state[cid] = True
-    await message.reply(f"?? Muted: {', '.join(str(cid) for cid in targets)}")
+    await message.reply(f"🔇 Muted: {', '.join(str(cid) for cid in targets)}")
 
 
 @app.on_message(filters.command("unmute", "."))
 async def unmute_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
-    targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.isdigit()]
+    targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.lstrip("-").isdigit()]
     for cid in targets:
         muted_chat_ids.discard(cid)
         force_muted.discard(cid)
@@ -417,18 +451,20 @@ async def unmute_cmd(client, message):
             print(f"⚠️ Failed to unmute {cid}: {e}")
         await _set_participant_mute_ui(cid, muted=False)
         last_mute_state[cid] = False
-    await message.reply(f"?? Unmuted: {', '.join(str(cid) for cid in targets)}")
+    await message.reply(f"🔊 Unmuted: {', '.join(str(cid) for cid in targets)}")
 
 
 @app.on_message(filters.command("mutelist", "."))
 async def mutelist_cmd(client, message):
-    if not in_main_chat(message): return
-    if not is_allowed(message.from_user.id): return
+    if not in_main_chat(message):
+        return
+    if not message.from_user or not is_allowed(message.from_user.id):
+        return
 
     if not muted_chat_ids and not force_muted:
         return await message.reply("⚠️ No muted chats.")
     all_muted = muted_chat_ids.union(force_muted)
-    await message.reply("?? Muted Attacker Chats:\n" + "\n".join(str(x) for x in all_muted))
+    await message.reply("🔇 Muted Attacker Chats:\n" + "\n".join(str(x) for x in all_muted))
 
 
 # ----------- Startup -----------
@@ -449,5 +485,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.get_event_loop().run_until_complete(main())
-
+    asyncio.run(main())
