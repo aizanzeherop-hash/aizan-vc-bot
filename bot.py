@@ -77,9 +77,17 @@ async def play_next(chat_id: int, status_msg: Message | None = None):
         await status_msg.edit_text(f"Playing: **{title}**")
 
 
-@bot.on_message(filters.command("start"))
+@bot.on_message(group=1)
+async def any_msg_debug(_, message: Message):
+    print(
+        f"ANY MSG chat={message.chat.id} type={message.chat.type} text={message.text!r}",
+        flush=True,
+    )
+
+
+@bot.on_message(filters.command("start"), group=0)
 async def start_cmd(_, message: Message):
-    print(f"START HIT chat={message.chat.id} user={message.from_user.id if message.from_user else None}", flush=True)
+    print(f"START HIT chat={message.chat.id}", flush=True)
     try:
         await message.reply_text(
             "Aizan VC Bot online hai.\n"
@@ -90,9 +98,8 @@ async def start_cmd(_, message: Message):
         print(f"START REPLY ERROR: {e}", flush=True)
 
 
-@bot.on_message(filters.command("play") & filters.group)
+@bot.on_message(filters.command("play") & filters.group, group=0)
 async def play_cmd(_, message: Message):
-    print(f"PLAY HIT chat={message.chat.id}", flush=True)
     if len(message.command) < 2:
         await message.reply_text("Usage: /play <song name or YouTube link>")
         return
@@ -116,7 +123,7 @@ async def play_cmd(_, message: Message):
         await status_msg.edit_text(f"Error: {e}")
 
 
-@bot.on_message(filters.command("skip") & filters.group)
+@bot.on_message(filters.command("skip") & filters.group, group=0)
 async def skip_cmd(_, message: Message):
     chat_id = message.chat.id
     if chat_id not in QUEUES or not QUEUES[chat_id]:
@@ -131,7 +138,7 @@ async def skip_cmd(_, message: Message):
         await status_msg.edit_text(f"Skip error: {e}")
 
 
-@bot.on_message(filters.command(["stop", "end"]) & filters.group)
+@bot.on_message(filters.command(["stop", "end"]) & filters.group, group=0)
 async def stop_cmd(_, message: Message):
     chat_id = message.chat.id
     QUEUES[chat_id] = []
@@ -144,6 +151,11 @@ async def stop_cmd(_, message: Message):
 
 async def main():
     await bot.start()
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        print("WEBHOOK CLEARED", flush=True)
+    except Exception as e:
+        print(f"WEBHOOK CLEAR ERR: {e}", flush=True)
     await assistant.start()
     await call_py.start()
     try:
