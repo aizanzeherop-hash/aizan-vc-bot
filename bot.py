@@ -3,7 +3,7 @@ import os
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from pytgcalls import PyTgCalls
-from pytgcalls.types import AudioPiped, AudioQuality
+from pytgcalls.types import AudioQuality, MediaStream
 import yt_dlp
 
 API_ID = int(os.environ["API_ID"])
@@ -30,12 +30,15 @@ assistant = Client(
 )
 
 call_py = PyTgCalls(assistant)
+
 YDL_OPTS = {
     "format": "bestaudio/best",
     "noplaylist": True,
     "quiet": True,
     "default_search": "ytsearch",
 }
+
+QUEUES: dict[int, list[tuple[str, str]]] = {}
 
 
 async def get_audio_url(query: str) -> tuple[str, str]:
@@ -51,44 +54,86 @@ async def get_audio_url(query: str) -> tuple[str, str]:
     return await loop.run_in_executor(None, _extract)
 
 
+async def play_next(chat_id: int, status_msg: Message | None = None):
+    queue = QUEUES.get(chat_id)
+    if not queue:
+        try:
+            await call_py.leave_call(chat_id)
+        except Exception:
+            pass
+        if status_msg:
+            await status_msg.edit_text("Queue khatam ho gayi, VC se leave kar liya.")
+        return
+
+    stream_url, title = queue[0]
+    await call_py.play(
+        chat_id,
+        MediaStream(
+            stream_url,
+            audio_parameters=AudioQuality.HIGH,
+        ),
+    )
+    if status_msg:
+        await status_msg.edit_text(f"Playing: **{title}**")
+
+
 @bot.on_message(filters.command("start") & filters.private)
 async def start_cmd(_, message: Message):
     await message.reply_text(
         "Aizan VC Bot online hai.\n"
-        "Group VC mein gaana chalane ke liye group mein `/play <song name or link>` bhejein."
+        "Group VC mein gaana chalane ke liye group mein /play <song name or link> bhejein."
     )
 
 
 @bot.on_message(filters.command("play") & filters.group)
 async def play_cmd(_, message: Message):
     if len(message.command) < 2:
-        await message.reply_text("Usage: `/play <song name or YouTube link>`")
+        await message.reply_text("Usage: /play <song name or YouTube link>")
         return
 
     query = " ".join(message.command[1:])
     status_msg = await message.reply_text("Search aur stream taiyar ho raha hai...")
     try:
         stream_url, title = await get_audio_url(query)
-        await call_py.join_group_call(
-            message.chat.id,
-            AudioPiped(stream_url, AudioQuality.HIGH),
-        )
-        await status_msg.edit_text(f"Playing in VC: **{title}**")
-        await bot.send_message(
-            LOGGER_GROUP_ID,
-            f"VC Play | Chat: `{message.chat.id}` | By: `{message.from_user.id}` | Title: {title}",
-        )
+        chat_id = message.chat.id
+        if chat_id not in QUEUES:
+            QUEUES[chat_id] = []
+        QUEUES[chat_id].append((stream_url, title))
+
+        if len(QUEUES[chat_id]) == 1:
+            await play_next(chat_id, status_msg)
+        else:
+            await status_msg.edit_text(
+                f"Queue mein add ho gaya (#{len(QUEUES[chat_id])}): **{title}**"
+            )
     except Exception as e:
-        await status_msg.edit_text(f"Error: `{e}`")
+        await status_msg.edit_text(f"Error: {e}")
 
 
-@bot.on_message(filters.command("stop") & filters.group)
-async def stop_cmd(_, message: Message):
+@bot.on_message(filters.command("skip") & filters.group)
+async def skip_cmd(_, message: Message):
+    chat_id = message.chat.id
+    if chat_id not in QUEUES or not QUEUES[chat_id]:
+        await message.reply_text("Abhi koi gaana queue mein nahi hai.")
+        return
+
+    QUEUES[chat_id].pop(0)
+    status_msg = await message.reply_text("Skipping...")
     try:
-        await call_py.leave_group_call(message.chat.id)
-        await message.reply_text("VC se leave kar diya.")
+        await play_next(chat_id, status_msg)
     except Exception as e:
-        await message.reply_text(f"Stop error: `{e}`")
+        await status_msg.edit_text(f"Skip error: {e}")
+
+
+@bot.on_message(filters.command(["stop", "end"]) & filters.group)
+async def stop_cmd(_, message: Message):
+    chat_id = message.chat.id
+    QUEUES[chat_id] = []
+    try:
+        await call_py.leave_call(chat_id)
+        await message.reply_text("Stream band kar diya aur VC leave kar li.")
+    except Exception as e:
+        await message.reply_text(f"Stop error: {e}")
 
 
 async def main():
@@ -97,9 +142,8 @@ async def main():
     await call_py.start()
     try:
         await bot.send_message(LOGGER_GROUP_ID, "Aizan VC Bot started successfully.")
-    except Exception as e:
-        print(f"Logger send warning: {e}")
-    print("Aizan VC Bot is running...")
+    except Exception:
+        pass
     await asyncio.Event().wait()
 
 
