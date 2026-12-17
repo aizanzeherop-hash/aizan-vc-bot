@@ -11,8 +11,8 @@ from pytgcalls.types.raw import AudioParameters
 # ----------- Pyrogram Setup -----------
 app = Client(
     "py-tgcalls",
-    api_id=23159453,  # <-- Your API ID
-    api_hash="c22263c843c4810b17ce4fb78856f68c",  # <-- Your API HASH
+    api_id=37772312,  # <-- Your API ID
+    api_hash="a9cadbb2b94991ba6ec48c49ba38cc81",  # <-- Your API HASH
 )
 call_py = PyTgCalls(app)
 
@@ -23,8 +23,8 @@ AUDIO_PARAMETERS = AudioParameters(
 )
 
 # ----------- Config -----------
-OWNER_ID = 8554317802   # <-- Replace with your Telegram User ID
-MAIN_CHAT_ID = ---1003779447181   # <-- Replace with your main control chat ID
+OWNER_ID = 8250164886   # <-- Replace with your Telegram User ID
+MAIN_CHAT_ID = ----1003779447181   # <-- Replace with your main control chat ID
 sudo_users = set()
 VOLUME_MULTIPLIER = 200  # Default volume multiplier (UNSAFE, high loudness)
 
