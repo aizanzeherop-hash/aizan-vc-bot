@@ -468,7 +468,7 @@ async def mutelist_cmd(client, message):
 
 
 # ----------- Startup -----------
-async def main():
+async def run_bot():
     await app.start()
     me = await app.get_me()
     log(f"👤 Logged in as: {me.id} (@{me.username})")
@@ -486,5 +486,14 @@ async def main():
     await app.stop()
 
 
+def main():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(run_bot())
+    finally:
+        loop.close()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
