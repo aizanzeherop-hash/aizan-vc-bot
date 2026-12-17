@@ -1,5 +1,5 @@
 pyrogram
 tgcrypto
-py-tgcalls==1.2.8
-ntgcalls==1.1.2
+py-tgcalls
+ntgcalls
 yt-dlp
