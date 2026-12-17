@@ -151,11 +151,6 @@ async def stop_cmd(_, message: Message):
 
 async def main():
     await bot.start()
-    try:
-        await bot.delete_webhook(drop_pending_updates=True)
-        print("WEBHOOK CLEARED", flush=True)
-    except Exception as e:
-        print(f"WEBHOOK CLEAR ERR: {e}", flush=True)
     await assistant.start()
     await call_py.start()
     try:
