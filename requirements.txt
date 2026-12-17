@@ -1,5 +1,4 @@
+numpy
 pyrofork
 tgcrypto
 py-tgcalls
-ntgcalls
-yt-dlp
