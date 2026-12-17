@@ -10,11 +10,11 @@ from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream, Recor
 from pytgcalls.types.raw import AudioParameters
 
 # ----------- Config & Credentials -----------
-API_ID = int(os.getenv("API_ID", "37772312"))
-API_HASH = os.getenv("API_HASH", "a9cadbb2b94991ba6ec48c49ba38cc81")
+API_ID = int(os.getenv("API_ID", "11924767"))
+API_HASH = os.getenv("API_HASH", "51a1971b068c8a7c87b86270ce7a9d48")
 SESSION_STRING = os.getenv(
     "SESSION_STRING",
-    "BQJAXBgAqfg-C1SWX_2M57w216o8ERSrUsGjjk1X73m0-Fj-3NOu1rlhTpNZxkeOylTw2UgTX8tl95zap7_5T3dCog7gAej0srx8xBOwR7BfwAPD5KaoGjwMTKWjrdJZbhrdM85rOjhBQ0dhYxjkjYxc4igEaELXFPhFZ_UnyUsiNmtPFmdo5aFoEAQTw8_QCcAXNCrolEYTmJa6HQQ6EGs0Yul5h7D5WthsrXKyhQ7NdH_AfuFNrViTZNgwgswrap75yV3OGB7bF2OjPizv99m6_G6riPIxsWLYusA3tG9Ug2_4kJtzeIDY83rIEq0ztSG27w12FQWhSqw7c93WeTAefjT5PQAAAAHLmz9tAA",
+    "BQC19R8AoW7k8Z7UPxTjsA7SRknDfH-skLYFdiILWXuuu38iUQ2f7tx4fnx5geSbDwxlut_qwZuzZP9oNaJ_oaNliFt6viC2QSuYFV_0EfCc-IHlqTAxXxXpxQ_keF3wYYdnODn4wQLWJXykw5WOP5e07NHh3lzODudm9oOzkH-Hn2nre8tFpaUQKnqNfcw6j0EH5J8nwJ3jzCqD726VMHZYsWG76Mk3SO8rmk1jkIdVyfkBo4xyp8UWBC04BI4Tmb33KiV1vd__uPvitMS3-mVJVY_kp1e0nFQobrelU9Ami7yvgh6UWxtxW0NmT1rtpKy3jNrpmOsAgNKbBMmSnWQAcGSDmAAAAAIoIANgAA",
 ).strip()
 
 OWNER_ID = int(os.getenv("OWNER_ID", "8250164886"))
