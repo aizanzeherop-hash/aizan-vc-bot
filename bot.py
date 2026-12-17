@@ -6,7 +6,6 @@ from pytgcalls import PyTgCalls
 from pytgcalls.types import AudioQuality, MediaStream
 import yt_dlp
 
-print("1. Importing env vars...", flush=True)
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -14,7 +13,6 @@ SESSION_STRING = os.environ["SESSION_STRING"]
 OWNER_ID = int(os.environ["OWNER_ID"])
 LOGGER_GROUP_ID = int(os.environ["LOGGER_GROUP_ID"])
 
-print("2. Creating Pyrogram & PyTgCalls clients...", flush=True)
 bot = Client(
     "AizanVCBot",
     api_id=API_ID,
@@ -81,15 +79,20 @@ async def play_next(chat_id: int, status_msg: Message | None = None):
 
 @bot.on_message(filters.command("start"))
 async def start_cmd(_, message: Message):
-    print(f"/start received from {message.from_user.id if message.from_user else 'unknown'}", flush=True)
-    await message.reply_text(
-        "Aizan VC Bot online hai.\n"
-        "Group VC mein gaana chalane ke liye group mein /play <song name or link> bhejein."
-    )
+    print(f"START HIT chat={message.chat.id} user={message.from_user.id if message.from_user else None}", flush=True)
+    try:
+        await message.reply_text(
+            "Aizan VC Bot online hai.\n"
+            "Group VC mein gaana chalane ke liye group mein /play <song name or link> bhejein."
+        )
+        print("START REPLY SENT", flush=True)
+    except Exception as e:
+        print(f"START REPLY ERROR: {e}", flush=True)
 
 
 @bot.on_message(filters.command("play") & filters.group)
 async def play_cmd(_, message: Message):
+    print(f"PLAY HIT chat={message.chat.id}", flush=True)
     if len(message.command) < 2:
         await message.reply_text("Usage: /play <song name or YouTube link>")
         return
@@ -140,18 +143,13 @@ async def stop_cmd(_, message: Message):
 
 
 async def main():
-    print("3. Starting bot...", flush=True)
     await bot.start()
-    print("4. Bot started! Starting assistant...", flush=True)
     await assistant.start()
-    print("5. Assistant started! Starting call_py...", flush=True)
     await call_py.start()
-    print("6. call_py started! Sending log message...", flush=True)
     try:
         await bot.send_message(LOGGER_GROUP_ID, "Aizan VC Bot started successfully.")
-        print("7. Log message sent.", flush=True)
     except Exception as e:
-        print(f"7. Log message failed: {e}", flush=True)
+        print(f"LOGGER SEND ERROR: {e}", flush=True)
     await asyncio.Event().wait()
 
 
