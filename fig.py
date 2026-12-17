@@ -1,0 +1,453 @@
+import math
+import time
+import numpy as np
+import asyncio
+from pyrogram import Client, filters
+from pyrogram.raw import functions as raw_functions, types as raw_types
+from pytgcalls import PyTgCalls, filters as call_filters, idle
+from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream, RecordStream, StreamFrames
+from pytgcalls.types.raw import AudioParameters
+
+# ----------- Pyrogram Setup -----------
+app = Client(
+    "py-tgcalls",
+    api_id=23159453,  # <-- Your API ID
+    api_hash="c22263c843c4810b17ce4fb78856f68c",  # <-- Your API HASH
+)
+call_py = PyTgCalls(app)
+
+# ----------- Audio Parameters -----------
+AUDIO_PARAMETERS = AudioParameters(
+    bitrate=48000,
+    channels=2,
+)
+
+# ----------- Config -----------
+OWNER_ID = 8939280382   # <-- Replace with your Telegram User ID
+MAIN_CHAT_ID = --1004356324324   # <-- Replace with your main control chat ID
+sudo_users = set()
+VOLUME_MULTIPLIER = 200  # Default volume multiplier (UNSAFE, high loudness)
+
+attacker_chat_ids = []
+muted_chat_ids = set()
+force_muted = set()
+
+# ----------- State / Cache -----------
+active_calls_cache = {}
+active_calls_cooldown = {}
+last_mute_state = {}
+
+# ----------- Helper: Parse FLOOD_WAIT seconds -----------
+def _extract_flood_seconds(exc: Exception) -> int:
+    try:
+        text = str(exc)
+        if "Please wait" in text and "seconds" in text:
+            parts = text.split("Please wait")[1]
+            num = "".join(ch for ch in parts if ch.isdigit() or ch.isspace())
+            num = num.strip().split()[0]
+            return int(num)
+        import re
+        m = re.search(r"FLOOD_WAIT_?(\d+)", text)
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+    return 10
+
+
+# ----------- Helper: Get Group Call -----------
+async def _get_group_call(chat_id: int):
+    if chat_id in active_calls_cache:
+        return active_calls_cache[chat_id]
+
+    now = time.time()
+    cooldown_until = active_calls_cooldown.get(chat_id)
+    if cooldown_until and now < cooldown_until:
+        return None
+
+    try:
+        peer = await app.resolve_peer(chat_id)
+        full_chat = None
+
+        if isinstance(peer, raw_types.InputPeerChannel) or hasattr(peer, "channel_id"):
+            try:
+                res = await app.invoke(raw_functions.channels.GetFullChannel(channel=peer))
+                full_chat = getattr(res, "full_chat", None)
+            except Exception as e:
+                secs = _extract_flood_seconds(e)
+                active_calls_cooldown[chat_id] = time.time() + max(1, secs)
+                print(f"⚠️ GetFullChannel failed for {chat_id}: {e}")
+                return None
+
+        if full_chat is None:
+            try:
+                target_chat_id = getattr(peer, "chat_id", chat_id)
+                res = await app.invoke(raw_functions.messages.GetFullChat(chat_id=target_chat_id))
+                full_chat = getattr(res, "full_chat", None)
+            except Exception as e:
+                secs = _extract_flood_seconds(e)
+                active_calls_cooldown[chat_id] = time.time() + max(1, secs)
+                print(f"⚠️ GetFullChat failed for {chat_id}: {e}")
+                return None
+
+        if full_chat and getattr(full_chat, "call", None):
+            call_obj = full_chat.call
+            active_calls_cache[chat_id] = call_obj
+            return call_obj
+    except Exception as e:
+        active_calls_cooldown[chat_id] = time.time() + 5
+        print(f"⚠️ _get_group_call failed for {chat_id}: {e}")
+
+    return None
+
+
+# ----------- Helper: Set Mute UI -----------
+async def _set_participant_mute_ui(chat_id: int, muted: bool):
+    try:
+        call_obj = await _get_group_call(chat_id)
+        if not call_obj:
+            return
+        await app.invoke(
+            raw_functions.phone.EditGroupCallParticipant(
+                call=call_obj,
+                participant=raw_types.InputPeerSelf(),
+                muted=muted,
+            )
+        )
+    except Exception as e:
+        secs = _extract_flood_seconds(e)
+        active_calls_cooldown[chat_id] = time.time() + max(1, secs)
+        if chat_id in active_calls_cache:
+            active_calls_cache.pop(chat_id, None)
+        print(f"⚠️ _set_participant_mute_ui failed for {chat_id}: {e}")
+
+
+# ----------- Audio Processing -----------
+@call_py.on_update(call_filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))
+async def audio_data(_: PyTgCalls, update: StreamFrames):
+    forward_chat_ids = [x for x in attacker_chat_ids if x != update.chat_id and x not in muted_chat_ids]
+    if not forward_chat_ids:
+        return
+
+    mixed_output = np.zeros(len(update.frames[0].frame) // 2, dtype=np.int32)
+
+    for frame_data in update.frames:
+        source_samples = np.frombuffer(frame_data.frame, dtype=np.int16).astype(np.int32)
+        mixed_output[:len(source_samples)] += source_samples
+
+    mixed_output //= max(len(update.frames), 1)
+
+    mixed_f = mixed_output.astype(np.float32)
+    max_abs = np.max(np.abs(mixed_f))
+    if max_abs > 0:
+        normalized = mixed_f / max_abs * 30000.0
+    else:
+        normalized = mixed_f
+
+    boosted = normalized * float(VOLUME_MULTIPLIER)
+    clipped = np.clip(boosted, -32768.0, 32767.0).astype(np.int16)
+
+    for f_chat_id in forward_chat_ids:
+        await call_py.send_frame(
+            f_chat_id,
+            Device.MICROPHONE,
+            clipped.tobytes(),
+        )
+
+
+# ----------- Sync Mute State -----------
+@call_py.on_update(call_filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))
+async def sync_mute_state(_: PyTgCalls, update: StreamFrames):
+    if update.chat_id != MAIN_CHAT_ID:
+        return
+
+    is_sending = any(len(frame.frame) > 0 for frame in update.frames)
+
+    for cid in attacker_chat_ids:
+        desired_ui_muted = True if cid in force_muted else not is_sending
+
+        try:
+            if is_sending and cid not in force_muted:
+                await call_py.unmute(cid)
+            else:
+                await call_py.mute(cid)
+        except Exception as e:
+            print(f"⚠️ Stream mute/unmute failed in {cid}: {e}")
+
+        prev = last_mute_state.get(cid)
+        if prev is None or prev != desired_ui_muted:
+            await _set_participant_mute_ui(cid, muted=desired_ui_muted)
+            last_mute_state[cid] = desired_ui_muted
+
+
+# ----------- Detect Admin Unmute -----------
+@call_py.on_update(call_filters.call_participant())
+async def participant_update_handler(client, update):
+    try:
+        chat_id = getattr(update, "chat_id", None)
+        if chat_id is None or chat_id not in attacker_chat_ids:
+            return
+
+        participant = getattr(update, "participant", None)
+        if not participant:
+            return
+
+        me = await app.get_me()
+        bot_id = me.id
+        peer = getattr(participant, "peer", None)
+        if not peer:
+            return
+
+        user_id = getattr(peer, "user_id", None) or getattr(
+            getattr(peer, "peer", None), "user_id", None
+        )
+
+        if user_id == bot_id and getattr(participant, "muted", None) is False:
+            try:
+                await call_py.mute(chat_id)
+            except Exception:
+                pass
+            await _set_participant_mute_ui(chat_id, muted=True)
+            last_mute_state[chat_id] = True
+            print(f"⚠️ Admin reopened mic in {chat_id}, forcing mute UI again.")
+
+    except Exception as e:
+        print(f"⚠️ participant_update_handler error: {e}")
+
+
+# ----------- Helpers -----------
+def is_allowed(user_id):
+    return int(user_id) == OWNER_ID or int(user_id) in sudo_users
+
+def is_owner(user_id):
+    return int(user_id) == OWNER_ID
+
+def in_main_chat(message):
+    return message.chat.id == MAIN_CHAT_ID
+
+
+# ----------- Commands -----------
+
+@app.on_message(filters.command("setchat", "."))
+async def setchat_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    if len(message.command) < 2:
+        return await message.reply("Usage: `.setchat <chat_id>`")
+
+    try:
+        chat_id = int(message.command[1])
+        if chat_id in attacker_chat_ids:
+            return await message.reply("⚠️ Already in attacker list.")
+        attacker_chat_ids.append(chat_id)
+
+        await call_py.play(
+            chat_id,
+            MediaStream(ExternalMedia.AUDIO, AUDIO_PARAMETERS),
+        )
+        await call_py.record(
+            chat_id,
+            RecordStream(True, AUDIO_PARAMETERS),
+        )
+
+        if chat_id in muted_chat_ids or chat_id in force_muted:
+            try:
+                await call_py.mute(chat_id)
+            except Exception as e:
+                print(f"⚠️ Failed to mute new chat {chat_id}: {e}")
+            await _set_participant_mute_ui(chat_id, muted=True)
+            last_mute_state[chat_id] = True
+
+        await message.reply(f"✅ Chat {chat_id} added.")
+    except ValueError:
+        await message.reply("❌ Invalid chat ID.")
+
+
+@app.on_message(filters.command("delchat", "."))
+async def delchat_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    if len(message.command) < 2:
+        return await message.reply("Usage: `.delchat <chat_id>`")
+
+    try:
+        chat_id = int(message.command[1])
+        if chat_id in attacker_chat_ids:
+            attacker_chat_ids.remove(chat_id)
+            muted_chat_ids.discard(chat_id)
+            active_calls_cache.pop(chat_id, None)
+            last_mute_state.pop(chat_id, None)
+            await message.reply(f"❌ Chat {chat_id} removed.")
+        else:
+            await message.reply("⚠️ Chat not in list.")
+    except ValueError:
+        await message.reply("❌ Invalid chat ID.")
+
+
+@app.on_message(filters.command("showchats", "."))
+async def showchats_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    if not attacker_chat_ids:
+        return await message.reply("⚠️ No attacker chats set.")
+    await message.reply("?? Attacker Chats:\n" + "\n".join(str(cid) for cid in attacker_chat_ids))
+
+
+@app.on_message(filters.command("sudo", "."))
+async def add_sudo_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_owner(message.from_user.id): return
+
+    if len(message.command) < 2:
+        return await message.reply("Usage: `.sudo <user_id>`")
+
+    try:
+        user_id = int(message.command[1])
+        sudo_users.add(user_id)
+        await message.reply(f"✅ User {user_id} added as sudo.")
+    except ValueError:
+        await message.reply("❌ Invalid user ID.")
+
+
+@app.on_message(filters.command("sudolist", "."))
+async def sudolist_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_owner(message.from_user.id): return
+
+    if not sudo_users:
+        return await message.reply("No sudo users.")
+    await message.reply("?? Sudo Users:\n" + "\n".join(str(uid) for uid in sudo_users))
+
+
+@app.on_message(filters.command("deletesudo", "."))
+async def delete_sudo_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_owner(message.from_user.id): return
+
+    if len(message.command) < 2:
+        return await message.reply("Usage: `.deletesudo <user_id>`")
+
+    try:
+        user_id = int(message.command[1])
+        if user_id in sudo_users:
+            sudo_users.remove(user_id)
+            await message.reply(f"❌ User {user_id} removed.")
+        else:
+            await message.reply("User not in list.")
+    except ValueError:
+        await message.reply("❌ Invalid user ID.")
+
+
+@app.on_message(filters.command("end", "."))
+async def end_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    await message.reply("?? Ending all attacker VCs...")
+
+    for chat_id in attacker_chat_ids:
+        if chat_id == MAIN_CHAT_ID:
+            continue
+        try:
+            await call_py.leave_call(chat_id)
+        except Exception as e:
+            print(f"Error leaving {chat_id}: {e}")
+
+    attacker_chat_ids.clear()
+    muted_chat_ids.clear()
+    force_muted.clear()
+    active_calls_cache.clear()
+    last_mute_state.clear()
+    await message.reply("✅ All attacker VCs ended.")
+
+
+@app.on_message(filters.command("vol", "."))
+async def set_volume_cmd(client, message):
+    global VOLUME_MULTIPLIER
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    if len(message.command) < 2:
+        return await message.reply("Usage: `.vol <number>`")
+
+    try:
+        vol = float(message.command[1])
+        if vol <= 0:
+            return await message.reply("⚠️ Volume must be > 0.")
+        VOLUME_MULTIPLIER = vol
+        await message.reply(f"✅ Volume set to {VOLUME_MULTIPLIER}")
+    except ValueError:
+        await message.reply("❌ Invalid number.")
+
+
+@app.on_message(filters.command("mute", "."))
+async def mute_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.isdigit()]
+    for cid in targets:
+        if cid in attacker_chat_ids:
+            muted_chat_ids.add(cid)
+            force_muted.add(cid)
+            try:
+                await call_py.mute(cid)
+            except Exception as e:
+                print(f"⚠️ Failed to mute {cid}: {e}")
+            await _set_participant_mute_ui(cid, muted=True)
+            last_mute_state[cid] = True
+    await message.reply(f"?? Muted: {', '.join(str(cid) for cid in targets)}")
+
+
+@app.on_message(filters.command("unmute", "."))
+async def unmute_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.isdigit()]
+    for cid in targets:
+        muted_chat_ids.discard(cid)
+        force_muted.discard(cid)
+        try:
+            await call_py.unmute(cid)
+        except Exception as e:
+            print(f"⚠️ Failed to unmute {cid}: {e}")
+        await _set_participant_mute_ui(cid, muted=False)
+        last_mute_state[cid] = False
+    await message.reply(f"?? Unmuted: {', '.join(str(cid) for cid in targets)}")
+
+
+@app.on_message(filters.command("mutelist", "."))
+async def mutelist_cmd(client, message):
+    if not in_main_chat(message): return
+    if not is_allowed(message.from_user.id): return
+
+    if not muted_chat_ids and not force_muted:
+        return await message.reply("⚠️ No muted chats.")
+    all_muted = muted_chat_ids.union(force_muted)
+    await message.reply("?? Muted Attacker Chats:\n" + "\n".join(str(x) for x in all_muted))
+
+
+# ----------- Startup -----------
+async def main():
+    await app.start()
+    await call_py.start()
+
+    try:
+        await call_py.play(MAIN_CHAT_ID, MediaStream(ExternalMedia.AUDIO, AUDIO_PARAMETERS))
+        await call_py.record(MAIN_CHAT_ID, RecordStream(True, AUDIO_PARAMETERS))
+        print(f"✅ Bot joined MAIN_CHAT_ID: {MAIN_CHAT_ID}")
+    except Exception as e:
+        print(f"⚠️ Failed to join MAIN_CHAT_ID: {e}")
+
+    print("✅ Bot started!")
+    await idle()
+    await app.stop()
+
+
+if __name__ == "__main__":
+    asyncio.get_event_loop().run_until_complete(main())
+
