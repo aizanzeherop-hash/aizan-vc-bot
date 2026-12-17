@@ -23,8 +23,8 @@ AUDIO_PARAMETERS = AudioParameters(
 )
 
 # ----------- Config -----------
-OWNER_ID = 8939280382   # <-- Replace with your Telegram User ID
-MAIN_CHAT_ID = --1004356324324   # <-- Replace with your main control chat ID
+OWNER_ID = 8554317802   # <-- Replace with your Telegram User ID
+MAIN_CHAT_ID = ---1003779447181   # <-- Replace with your main control chat ID
 sudo_users = set()
 VOLUME_MULTIPLIER = 200  # Default volume multiplier (UNSAFE, high loudness)
 
