@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import time
 import asyncio
 import numpy as np
@@ -8,6 +9,19 @@ from pyrogram.raw import functions as raw_functions, types as raw_types
 from pytgcalls import PyTgCalls, filters as call_filters, idle
 from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream, RecordStream, StreamFrames
 from pytgcalls.types.raw import AudioParameters
+
+# Force unbuffered output on Railway
+os.environ["PYTHONUNBUFFERED"] = "1"
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except Exception:
+    pass
+
+
+def log(msg: str):
+    print(msg, flush=True)
+
 
 # ----------- Config & Credentials -----------
 API_ID = int(os.getenv("API_ID", "11924767"))
@@ -41,7 +55,7 @@ AUDIO_PARAMETERS = AudioParameters(
 
 # ----------- Runtime State -----------
 sudo_users = set()
-VOLUME_MULTIPLIER = 200  # Default volume multiplier (UNSAFE, high loudness)
+VOLUME_MULTIPLIER = 200
 
 attacker_chat_ids = []
 muted_chat_ids = set()
@@ -52,7 +66,6 @@ active_calls_cooldown = {}
 last_mute_state = {}
 
 
-# ----------- Helper: Parse FLOOD_WAIT seconds -----------
 def _extract_flood_seconds(exc: Exception) -> int:
     try:
         text = str(exc)
@@ -69,7 +82,6 @@ def _extract_flood_seconds(exc: Exception) -> int:
     return 10
 
 
-# ----------- Helper: Get Group Call -----------
 async def _get_group_call(chat_id: int):
     if chat_id in active_calls_cache:
         return active_calls_cache[chat_id]
@@ -90,7 +102,7 @@ async def _get_group_call(chat_id: int):
             except Exception as e:
                 secs = _extract_flood_seconds(e)
                 active_calls_cooldown[chat_id] = time.time() + max(1, secs)
-                print(f"⚠️ GetFullChannel failed for {chat_id}: {e}")
+                log(f"⚠️ GetFullChannel failed for {chat_id}: {e}")
                 return None
 
         if full_chat is None:
@@ -101,7 +113,7 @@ async def _get_group_call(chat_id: int):
             except Exception as e:
                 secs = _extract_flood_seconds(e)
                 active_calls_cooldown[chat_id] = time.time() + max(1, secs)
-                print(f"⚠️ GetFullChat failed for {chat_id}: {e}")
+                log(f"⚠️ GetFullChat failed for {chat_id}: {e}")
                 return None
 
         if full_chat and getattr(full_chat, "call", None):
@@ -110,12 +122,11 @@ async def _get_group_call(chat_id: int):
             return call_obj
     except Exception as e:
         active_calls_cooldown[chat_id] = time.time() + 5
-        print(f"⚠️ _get_group_call failed for {chat_id}: {e}")
+        log(f"⚠️ _get_group_call failed for {chat_id}: {e}")
 
     return None
 
 
-# ----------- Helper: Set Mute UI -----------
 async def _set_participant_mute_ui(chat_id: int, muted: bool):
     try:
         call_obj = await _get_group_call(chat_id)
@@ -133,10 +144,9 @@ async def _set_participant_mute_ui(chat_id: int, muted: bool):
         active_calls_cooldown[chat_id] = time.time() + max(1, secs)
         if chat_id in active_calls_cache:
             active_calls_cache.pop(chat_id, None)
-        print(f"⚠️ _set_participant_mute_ui failed for {chat_id}: {e}")
+        log(f"⚠️ _set_participant_mute_ui failed for {chat_id}: {e}")
 
 
-# ----------- Audio Processing -----------
 @call_py.on_update(call_filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))
 async def audio_data(_: PyTgCalls, update: StreamFrames):
     forward_chat_ids = [x for x in attacker_chat_ids if x != update.chat_id and x not in muted_chat_ids]
@@ -169,7 +179,6 @@ async def audio_data(_: PyTgCalls, update: StreamFrames):
         )
 
 
-# ----------- Sync Mute State -----------
 @call_py.on_update(call_filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))
 async def sync_mute_state(_: PyTgCalls, update: StreamFrames):
     if update.chat_id != MAIN_CHAT_ID:
@@ -186,7 +195,7 @@ async def sync_mute_state(_: PyTgCalls, update: StreamFrames):
             else:
                 await call_py.mute(cid)
         except Exception as e:
-            print(f"⚠️ Stream mute/unmute failed in {cid}: {e}")
+            log(f"⚠️ Stream mute/unmute failed in {cid}: {e}")
 
         prev = last_mute_state.get(cid)
         if prev is None or prev != desired_ui_muted:
@@ -194,7 +203,6 @@ async def sync_mute_state(_: PyTgCalls, update: StreamFrames):
             last_mute_state[cid] = desired_ui_muted
 
 
-# ----------- Detect Admin Unmute -----------
 @call_py.on_update(call_filters.call_participant())
 async def participant_update_handler(client, update):
     try:
@@ -223,30 +231,42 @@ async def participant_update_handler(client, update):
                 pass
             await _set_participant_mute_ui(chat_id, muted=True)
             last_mute_state[chat_id] = True
-            print(f"⚠️ Admin reopened mic in {chat_id}, forcing mute UI again.")
+            log(f"⚠️ Admin reopened mic in {chat_id}, forcing mute UI again.")
 
     except Exception as e:
-        print(f"⚠️ participant_update_handler error: {e}")
+        log(f"⚠️ participant_update_handler error: {e}")
 
 
-# ----------- Helpers -----------
+def get_sender_id(message):
+    if message.from_user:
+        return message.from_user.id
+    if getattr(message, "outgoing", False):
+        return OWNER_ID
+    return None
+
+
 def is_allowed(user_id):
     return user_id is not None and (int(user_id) == OWNER_ID or int(user_id) in sudo_users)
+
 
 def is_owner(user_id):
     return user_id is not None and int(user_id) == OWNER_ID
 
+
 def in_main_chat(message):
-    return message.chat and message.chat.id == MAIN_CHAT_ID
+    return bool(message.chat and message.chat.id == MAIN_CHAT_ID)
 
 
-# ----------- Commands -----------
+@app.on_message(filters.text)
+async def debug_any_text(client, message):
+    cid = message.chat.id if message.chat else None
+    uid = message.from_user.id if message.from_user else None
+    log(f"📩 MSG chat={cid} from={uid} out={getattr(message, 'outgoing', False)} text={message.text!r}")
+
 
 @app.on_message(filters.command("setchat", "."))
 async def setchat_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     if len(message.command) < 2:
@@ -271,7 +291,7 @@ async def setchat_cmd(client, message):
             try:
                 await call_py.mute(chat_id)
             except Exception as e:
-                print(f"⚠️ Failed to mute new chat {chat_id}: {e}")
+                log(f"⚠️ Failed to mute new chat {chat_id}: {e}")
             await _set_participant_mute_ui(chat_id, muted=True)
             last_mute_state[chat_id] = True
 
@@ -282,9 +302,7 @@ async def setchat_cmd(client, message):
 
 @app.on_message(filters.command("delchat", "."))
 async def delchat_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     if len(message.command) < 2:
@@ -306,9 +324,7 @@ async def delchat_cmd(client, message):
 
 @app.on_message(filters.command("showchats", "."))
 async def showchats_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     if not attacker_chat_ids:
@@ -318,9 +334,7 @@ async def showchats_cmd(client, message):
 
 @app.on_message(filters.command("sudo", "."))
 async def add_sudo_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_owner(message.from_user.id):
+    if not in_main_chat(message) or not is_owner(get_sender_id(message)):
         return
 
     if len(message.command) < 2:
@@ -336,9 +350,7 @@ async def add_sudo_cmd(client, message):
 
 @app.on_message(filters.command("sudolist", "."))
 async def sudolist_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_owner(message.from_user.id):
+    if not in_main_chat(message) or not is_owner(get_sender_id(message)):
         return
 
     if not sudo_users:
@@ -348,9 +360,7 @@ async def sudolist_cmd(client, message):
 
 @app.on_message(filters.command("deletesudo", "."))
 async def delete_sudo_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_owner(message.from_user.id):
+    if not in_main_chat(message) or not is_owner(get_sender_id(message)):
         return
 
     if len(message.command) < 2:
@@ -369,9 +379,7 @@ async def delete_sudo_cmd(client, message):
 
 @app.on_message(filters.command("end", "."))
 async def end_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     await message.reply("🛑 Ending all attacker VCs...")
@@ -382,7 +390,7 @@ async def end_cmd(client, message):
         try:
             await call_py.leave_call(chat_id)
         except Exception as e:
-            print(f"Error leaving {chat_id}: {e}")
+            log(f"Error leaving {chat_id}: {e}")
 
     attacker_chat_ids.clear()
     muted_chat_ids.clear()
@@ -395,9 +403,7 @@ async def end_cmd(client, message):
 @app.on_message(filters.command("vol", "."))
 async def set_volume_cmd(client, message):
     global VOLUME_MULTIPLIER
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     if len(message.command) < 2:
@@ -415,9 +421,7 @@ async def set_volume_cmd(client, message):
 
 @app.on_message(filters.command("mute", "."))
 async def mute_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.lstrip("-").isdigit()]
@@ -428,7 +432,7 @@ async def mute_cmd(client, message):
             try:
                 await call_py.mute(cid)
             except Exception as e:
-                print(f"⚠️ Failed to mute {cid}: {e}")
+                log(f"⚠️ Failed to mute {cid}: {e}")
             await _set_participant_mute_ui(cid, muted=True)
             last_mute_state[cid] = True
     await message.reply(f"🔇 Muted: {', '.join(str(cid) for cid in targets)}")
@@ -436,9 +440,7 @@ async def mute_cmd(client, message):
 
 @app.on_message(filters.command("unmute", "."))
 async def unmute_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.lstrip("-").isdigit()]
@@ -448,7 +450,7 @@ async def unmute_cmd(client, message):
         try:
             await call_py.unmute(cid)
         except Exception as e:
-            print(f"⚠️ Failed to unmute {cid}: {e}")
+            log(f"⚠️ Failed to unmute {cid}: {e}")
         await _set_participant_mute_ui(cid, muted=False)
         last_mute_state[cid] = False
     await message.reply(f"🔊 Unmuted: {', '.join(str(cid) for cid in targets)}")
@@ -456,9 +458,7 @@ async def unmute_cmd(client, message):
 
 @app.on_message(filters.command("mutelist", "."))
 async def mutelist_cmd(client, message):
-    if not in_main_chat(message):
-        return
-    if not message.from_user or not is_allowed(message.from_user.id):
+    if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
         return
 
     if not muted_chat_ids and not force_muted:
@@ -470,16 +470,18 @@ async def mutelist_cmd(client, message):
 # ----------- Startup -----------
 async def main():
     await app.start()
+    me = await app.get_me()
+    log(f"👤 Logged in as: {me.id} (@{me.username})")
     await call_py.start()
 
     try:
         await call_py.play(MAIN_CHAT_ID, MediaStream(ExternalMedia.AUDIO, AUDIO_PARAMETERS))
         await call_py.record(MAIN_CHAT_ID, RecordStream(True, AUDIO_PARAMETERS))
-        print(f"✅ Bot joined MAIN_CHAT_ID: {MAIN_CHAT_ID}")
+        log(f"✅ Bot joined MAIN_CHAT_ID: {MAIN_CHAT_ID}")
     except Exception as e:
-        print(f"⚠️ Failed to join MAIN_CHAT_ID: {e}")
+        log(f"⚠️ Failed to join MAIN_CHAT_ID: {e}")
 
-    print("✅ Bot started!")
+    log("✅ Bot started!")
     await idle()
     await app.stop()
 
