@@ -245,17 +245,18 @@ def register_handlers(client: Client, calls: PyTgCalls):
         except Exception as e:
             log(f"⚠️ participant_update_handler error: {e}")
 
-    @client.on_message(filters.all)
+    @client.on_message(filters.all, group=0)
     async def debug_any_msg(_, message):
         cid = message.chat.id if message.chat else None
         uid = message.from_user.id if message.from_user else None
         txt = message.text or message.caption or f"<{message.media}>"
         log(f"📩 MSG chat={cid} from={uid} out={getattr(message, 'outgoing', False)} text={txt!r}")
 
-    @client.on_message(filters.command("setchat", "."))
+    @client.on_message(filters.command("setchat", [".", ".."]), group=1)
     async def setchat_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD setchat")
 
         if len(message.command) < 2:
             return await message.reply("Usage: `.setchat <chat_id>`")
@@ -290,10 +291,11 @@ def register_handlers(client: Client, calls: PyTgCalls):
             log(f"⚠️ setchat failed for {chat_id}: {e}")
             await message.reply(f"❌ Error: {e}")
 
-    @client.on_message(filters.command("delchat", "."))
+    @client.on_message(filters.command("delchat", [".", ".."]), group=1)
     async def delchat_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD delchat")
 
         if len(message.command) < 2:
             return await message.reply("Usage: `.delchat <chat_id>`")
@@ -311,19 +313,21 @@ def register_handlers(client: Client, calls: PyTgCalls):
         except ValueError:
             await message.reply("❌ Invalid chat ID.")
 
-    @client.on_message(filters.command("showchats", "."))
+    @client.on_message(filters.command("showchats", [".", ".."]), group=1)
     async def showchats_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD showchats")
 
         if not attacker_chat_ids:
             return await message.reply("⚠️ No attacker chats set.")
         await message.reply("📋 Attacker Chats:\n" + "\n".join(str(cid) for cid in attacker_chat_ids))
 
-    @client.on_message(filters.command("sudo", "."))
+    @client.on_message(filters.command("sudo", [".", ".."]), group=1)
     async def add_sudo_cmd(_, message):
         if not in_main_chat(message) or not is_owner(get_sender_id(message)):
             return
+        log("⚡ CMD sudo")
 
         if len(message.command) < 2:
             return await message.reply("Usage: `.sudo <user_id>`")
@@ -335,19 +339,21 @@ def register_handlers(client: Client, calls: PyTgCalls):
         except ValueError:
             await message.reply("❌ Invalid user ID.")
 
-    @client.on_message(filters.command("sudolist", "."))
+    @client.on_message(filters.command("sudolist", [".", ".."]), group=1)
     async def sudolist_cmd(_, message):
         if not in_main_chat(message) or not is_owner(get_sender_id(message)):
             return
+        log("⚡ CMD sudolist")
 
         if not sudo_users:
             return await message.reply("No sudo users.")
         await message.reply("🛡️ Sudo Users:\n" + "\n".join(str(uid) for uid in sudo_users))
 
-    @client.on_message(filters.command("deletesudo", "."))
+    @client.on_message(filters.command("deletesudo", [".", ".."]), group=1)
     async def delete_sudo_cmd(_, message):
         if not in_main_chat(message) or not is_owner(get_sender_id(message)):
             return
+        log("⚡ CMD deletesudo")
 
         if len(message.command) < 2:
             return await message.reply("Usage: `.deletesudo <user_id>`")
@@ -362,10 +368,11 @@ def register_handlers(client: Client, calls: PyTgCalls):
         except ValueError:
             await message.reply("❌ Invalid user ID.")
 
-    @client.on_message(filters.command("end", "."))
+    @client.on_message(filters.command("end", [".", ".."]), group=1)
     async def end_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD end")
 
         await message.reply("🛑 Ending all attacker VCs...")
 
@@ -384,11 +391,12 @@ def register_handlers(client: Client, calls: PyTgCalls):
         last_mute_state.clear()
         await message.reply("✅ All attacker VCs ended.")
 
-    @client.on_message(filters.command("vol", "."))
+    @client.on_message(filters.command("vol", [".", ".."]), group=1)
     async def set_volume_cmd(_, message):
         global VOLUME_MULTIPLIER
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD vol")
 
         if len(message.command) < 2:
             return await message.reply("Usage: `.vol <number>`")
@@ -402,10 +410,11 @@ def register_handlers(client: Client, calls: PyTgCalls):
         except ValueError:
             await message.reply("❌ Invalid number.")
 
-    @client.on_message(filters.command("mute", "."))
+    @client.on_message(filters.command("mute", [".", ".."]), group=1)
     async def mute_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD mute")
 
         targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.lstrip("-").isdigit()]
         for cid in targets:
@@ -420,10 +429,11 @@ def register_handlers(client: Client, calls: PyTgCalls):
                 last_mute_state[cid] = True
         await message.reply(f"🔇 Muted: {', '.join(str(cid) for cid in targets)}")
 
-    @client.on_message(filters.command("unmute", "."))
+    @client.on_message(filters.command("unmute", [".", ".."]), group=1)
     async def unmute_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD unmute")
 
         targets = attacker_chat_ids if len(message.command) == 1 else [int(x) for x in message.command[1:] if x.lstrip("-").isdigit()]
         for cid in targets:
@@ -437,10 +447,11 @@ def register_handlers(client: Client, calls: PyTgCalls):
             last_mute_state[cid] = False
         await message.reply(f"🔊 Unmuted: {', '.join(str(cid) for cid in targets)}")
 
-    @client.on_message(filters.command("mutelist", "."))
+    @client.on_message(filters.command("mutelist", [".", ".."]), group=1)
     async def mutelist_cmd(_, message):
         if not in_main_chat(message) or not is_allowed(get_sender_id(message)):
             return
+        log("⚡ CMD mutelist")
 
         if not muted_chat_ids and not force_muted:
             return await message.reply("⚠️ No muted chats.")
