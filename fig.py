@@ -274,7 +274,11 @@ async def setchat_cmd(client, message):
 
         await call_py.play(
             chat_id,
-            MediaStream(RecordStream(True, AUDIO_PARAMETERS)),
+            MediaStream(ExternalMedia.AUDIO, AUDIO_PARAMETERS),
+        )
+        await call_py.record(
+            chat_id,
+            RecordStream(True, AUDIO_PARAMETERS),
         )
 
         if chat_id in muted_chat_ids or chat_id in force_muted:
@@ -467,7 +471,8 @@ async def main():
     await call_py.start()
 
     try:
-        await call_py.play(MAIN_CHAT_ID, MediaStream(RecordStream(True, AUDIO_PARAMETERS)))
+        await call_py.play(MAIN_CHAT_ID, MediaStream(ExternalMedia.AUDIO, AUDIO_PARAMETERS))
+        await call_py.record(MAIN_CHAT_ID, RecordStream(True, AUDIO_PARAMETERS))
         log(f"✅ Bot joined MAIN_CHAT_ID: {MAIN_CHAT_ID}")
     except Exception as e:
         log(f"⚠️ Failed to join MAIN_CHAT_ID: {e}")
